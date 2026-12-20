@@ -109,8 +109,8 @@ with-latest-mesa vulkaninfo --summary | grep -E 'llvmpipe|driverInfo|Mesa|LLVM'
 
 期待結果の例:
 
-- `eglinfo`: `llvmpipe (LLVM 22.1.2, 128 bits)`、`Mesa 26.3.2`（`kisak` が付かないこと）
-- `vulkaninfo`: `driverName = llvmpipe`、`driverInfo = Mesa 26.3.2 (LLVM 22.1.2)`
+- `eglinfo`: `llvmpipe (LLVM 22.1.2, 128 bits)`、`Mesa 26.3.2 (git-959338a325)`（`kisak` が付かないこと）
+- `vulkaninfo`: `driverName = llvmpipe`、`driverInfo = Mesa 26.3.2 (git-959338a325) (LLVM 22.1.2)`
 
 `eglinfo` / `vulkaninfo` をラッパーなしで実行した場合は、従来どおりシステムの Mesa（現状は `kisak-mesa` PPA のパッケージ）が使われ、変更されていないことを確認できます。
 

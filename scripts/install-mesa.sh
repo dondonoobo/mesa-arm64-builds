@@ -295,7 +295,7 @@ run_smoke_test() {
     return 1
   fi
   grep -F "$CURRENT/lib/libvulkan_lvp.so" "$vk_log" >/dev/null
-  grep -F "$CURRENT/lib/libgallium-" "$vk_log" >/dev/null
+  # libvulkan_lvp.so は libgallium を静的リンクしているため、libgallium 単体のロードはログに出ない
 
   grep -F "Mesa ${MESA_VERSION}" "$vk_log"
   echo "MESA_SMOKE=PASS eglinfo=llvmpipe vulkaninfo=llvmpipe mesa=${MESA_VERSION} llvm=${LLVM_MAJOR}"

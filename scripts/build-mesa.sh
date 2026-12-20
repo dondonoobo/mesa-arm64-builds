@@ -334,7 +334,7 @@ if grep -F 'kisak' "$VULKAN_LOG" >/dev/null; then
   exit 1
 fi
 grep -F "$VULKAN_SO" "$VULKAN_LOG" >/dev/null
-grep -F "$PKG_PREFIX/lib/${GALLIUM_SO##*/}" "$VULKAN_LOG" >/dev/null
+# libvulkan_lvp.so は libgallium を静的リンクしているため、libgallium 単体のロードはログに出ない
 # ランナーに事前導入された想定外のライブラリ（例: libdisplay-info）へ依存していないこと
 if LD_LIBRARY_PATH="$PKG_PREFIX/lib" ldd "$VULKAN_SO" "$GALLIUM_SO" | grep -Eq 'libdisplay-info|libgbm|libva\.|libvdpau|not found'; then
   echo "Unexpected runtime dependency found in Mesa libraries" >&2
