@@ -1,0 +1,370 @@
+name: build-mesa-arm64
+
+on:
+  workflow_dispatch:
+    inputs:
+      force_build:
+        description: "更新がなくても対象バージョンを強制ビルド"
+        required: false
+        type: boolean
+        default: false
+      ref_mode:
+        description: "ビルド対象 (stable: 最新安定版タグ / main: 開発ブランチ)"
+        required: true
+        type: choice
+        default: stable
+        options:
+          - stable
+          - main
+  # schedule は外部の cron-job.org から workflow_dispatch を叩くため不要
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mesa-llvmpipe-arm64-vps
+  cancel-in-progress: false
+
+jobs:
+  resolve-version:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      channel: ${{ steps.version.outputs.channel }}
+      source_ref: ${{ steps.version.outputs.source_ref }}
+      commit: ${{ steps.version.outputs.commit }}
+      build_id: ${{ steps.version.outputs.build_id }}
+      llvm_major: ${{ steps.version.outputs.llvm_major }}
+      build_required: ${{ steps.version.outputs.build_required }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: 対象バージョンを決定
+        id: version
+        env:
+          FORCE_BUILD: ${{ inputs.force_build }}
+          REF_MODE: ${{ inputs.ref_mode }}
+          LLVM_MAJOR: ${{ vars.LLVM_MAJOR || '22' }}
+        run: |
+          set -euo pipefail
+          STATE_FILE=.mesa-deployed-versions
+          UPSTREAM="https://gitlab.freedesktop.org/mesa/mesa.git"
+          [[ "$REF_MODE" == "stable" || "$REF_MODE" == "main" ]]
+          [[ "$LLVM_MAJOR" =~ ^[0-9]+$ ]]
+          CHANNEL="$REF_MODE"
+
+          if [[ "$CHANNEL" == "stable" ]]; then
+            SOURCE_REF=$(git ls-remote --tags --refs "$UPSTREAM" 'refs/tags/mesa-*' \
+              | awk -F/ '{print $NF}' \
+              | grep -E '^mesa-[0-9]+\.[0-9]+\.[0-9]+$' \
+              | sort -V | tail -n 1)
+            [[ "$SOURCE_REF" =~ ^mesa-[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            # 注釈付きタグは ^{} 側のコミットを優先し、軽量タグならタグ自身を使う
+            TAG_REFS=$(git ls-remote --tags "$UPSTREAM" \
+              "refs/tags/${SOURCE_REF}" "refs/tags/${SOURCE_REF}^{}")
+            TAG_DIRECT=$(awk -v ref="refs/tags/${SOURCE_REF}" '$2 == ref {print $1}' <<< "$TAG_REFS")
+            TAG_PEELED=$(awk -v ref="refs/tags/${SOURCE_REF}^{}" '$2 == ref {print $1}' <<< "$TAG_REFS")
+            COMMIT="${TAG_PEELED:-$TAG_DIRECT}"
+            BUILD_ID="$SOURCE_REF"
+          else
+            COMMIT=$(git ls-remote "$UPSTREAM" refs/heads/main | awk '{print $1}')
+            SOURCE_REF="$COMMIT"
+            BUILD_ID="mesa-main-${COMMIT:0:12}"
+          fi
+          [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]]
+
+          DEPLOYED_CHANNEL=""
+          DEPLOYED_SOURCE_REF=""
+          DEPLOYED_COMMIT=""
+          DEPLOYED_BUILD_ID=""
+          DEPLOYED_LLVM_MAJOR=""
+          if [[ -f "$STATE_FILE" ]]; then
+            DEPLOYED_CHANNEL=$(sed -n 's/^channel=//p' "$STATE_FILE" | head -n 1)
+            DEPLOYED_SOURCE_REF=$(sed -n 's/^source_ref=//p' "$STATE_FILE" | head -n 1)
+            DEPLOYED_COMMIT=$(sed -n 's/^commit=//p' "$STATE_FILE" | head -n 1)
+            DEPLOYED_BUILD_ID=$(sed -n 's/^build_id=//p' "$STATE_FILE" | head -n 1)
+            DEPLOYED_LLVM_MAJOR=$(sed -n 's/^llvm_major=//p' "$STATE_FILE" | head -n 1)
+          fi
+
+          if [[ "$FORCE_BUILD" == "true" ]]; then
+            REQUIRED=true
+          elif [[ "$CHANNEL" == "$DEPLOYED_CHANNEL" && \
+                  "$SOURCE_REF" == "$DEPLOYED_SOURCE_REF" && \
+                  "$COMMIT" == "$DEPLOYED_COMMIT" && \
+                  "$BUILD_ID" == "$DEPLOYED_BUILD_ID" && \
+                  "$LLVM_MAJOR" == "$DEPLOYED_LLVM_MAJOR" ]]; then
+            REQUIRED=false
+          else
+            REQUIRED=true
+          fi
+
+          echo "Channel: $CHANNEL / source_ref: $SOURCE_REF / commit: $COMMIT / build_id: $BUILD_ID / LLVM_MAJOR: $LLVM_MAJOR"
+          echo "Deployed: channel=${DEPLOYED_CHANNEL:-<none>} source_ref=${DEPLOYED_SOURCE_REF:-<none>} commit=${DEPLOYED_COMMIT:-<none>} build_id=${DEPLOYED_BUILD_ID:-<none>} llvm_major=${DEPLOYED_LLVM_MAJOR:-<none>}"
+          echo "Build required: $REQUIRED"
+          {
+            echo "channel=$CHANNEL"
+            echo "source_ref=$SOURCE_REF"
+            echo "commit=$COMMIT"
+            echo "build_id=$BUILD_ID"
+            echo "llvm_major=$LLVM_MAJOR"
+            echo "build_required=$REQUIRED"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: resolve-version
+    if: needs.resolve-version.outputs.build_required == 'true'
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 360
+    outputs:
+      mesa_version: ${{ steps.package.outputs.mesa_version }}
+      llvm_version: ${{ steps.package.outputs.llvm_version }}
+    env:
+      CHANNEL: ${{ needs.resolve-version.outputs.channel }}
+      SOURCE_REF: ${{ needs.resolve-version.outputs.source_ref }}
+      COMMIT: ${{ needs.resolve-version.outputs.commit }}
+      BUILD_ID: ${{ needs.resolve-version.outputs.build_id }}
+      LLVM_MAJOR: ${{ needs.resolve-version.outputs.llvm_major }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: ディスク空き容量を確認
+        run: df -h
+
+      - name: Mesaをビルドしてパッケージを作成
+        run: |
+          set -euo pipefail
+          bash scripts/build-mesa.sh \
+            "$CHANNEL" "$SOURCE_REF" "$COMMIT" "$BUILD_ID" "$LLVM_MAJOR" 2>&1 \
+            | tee "${BUILD_ID}-build.log"
+          gzip -9 "${BUILD_ID}-build.log"
+
+      - name: パッケージ情報を取得
+        id: package
+        run: |
+          set -euo pipefail
+          test -f BUILD_INFO
+          MESA_VERSION=$(sed -n 's/^mesa_version=//p' BUILD_INFO | head -n 1)
+          LLVM_VERSION=$(sed -n 's/^llvm_version=//p' BUILD_INFO | head -n 1)
+          [[ "$MESA_VERSION" =~ ^[A-Za-z0-9.+~_-]+$ ]]
+          [[ -n "$LLVM_VERSION" ]]
+          echo "MESA_VERSION=$MESA_VERSION"
+          echo "LLVM_VERSION=$LLVM_VERSION"
+          {
+            echo "mesa_version=$MESA_VERSION"
+            echo "llvm_version=$LLVM_VERSION"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Releaseに公開（既存Releaseなら成果物と本文を更新）
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MESA_VERSION: ${{ steps.package.outputs.mesa_version }}
+          LLVM_VERSION: ${{ steps.package.outputs.llvm_version }}
+        run: |
+          set -euo pipefail
+          ARCHIVE="${BUILD_ID}-aarch64.tar.gz"
+          LOG="${BUILD_ID}-build.log.gz"
+          ASSETS=("$ARCHIVE" "SHA256SUMS" "$LOG")
+          for asset in "${ASSETS[@]}"; do
+            test -f "$asset"
+          done
+          if [[ "$CHANNEL" == "main" ]]; then
+            TITLE="Mesa main ${COMMIT:0:12} llvmpipe/Lavapipe (aarch64)"
+            RELEASE_FLAGS=(--prerelease)
+          else
+            TITLE="Mesa ${MESA_VERSION} llvmpipe/Lavapipe (aarch64)"
+            RELEASE_FLAGS=(--latest)
+          fi
+          NOTES_FILE=$(mktemp)
+          cat > "$NOTES_FILE" <<EOF
+          Mesa ${MESA_VERSION} (${CHANNEL}) を ARM64 ネイティブでビルドした非公式パッケージです。
+
+          - Channel: ${CHANNEL}
+          - Source ref: ${SOURCE_REF}
+          - Commit: ${COMMIT}
+          - Build ID: ${BUILD_ID}
+          - Mesa version: ${MESA_VERSION}
+          - LLVM: ${LLVM_VERSION} (major ${LLVM_MAJOR})
+          - Runner: ubuntu-26.04-arm
+          - Target: Ampere A1 / Neoverse N1 (-mcpu=neoverse-n1、SVE 命令なしを検査済み)
+          - Drivers: Gallium llvmpipe / Vulkan swrast (Lavapipe) / platforms x11,wayland
+          - Workflow run: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
+
+          ビルド時に libLLVM.so.${LLVM_MAJOR} へのリンク、ヘッドレス eglinfo / vulkaninfo の動作、SVE 非混入を確認しています。
+          アセットは ${ARCHIVE}、SHA256SUMS、${LOG} です。VPS の /opt/mesa-llvmpipe/releases/<build-id> へ展開し、/opt/mesa-llvmpipe/current を切り替えて使用します。システムの /usr や既存 Mesa は変更しません。
+          EOF
+          if gh release view "$BUILD_ID" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$BUILD_ID" "${ASSETS[@]}" --clobber \
+              --repo "${{ github.repository }}"
+            gh release edit "$BUILD_ID" \
+              --repo "${{ github.repository }}" \
+              --title "$TITLE" --notes-file "$NOTES_FILE" "${RELEASE_FLAGS[@]}"
+          else
+            gh release create "$BUILD_ID" "${ASSETS[@]}" \
+              --repo "${{ github.repository }}" \
+              --title "$TITLE" --notes-file "$NOTES_FILE" "${RELEASE_FLAGS[@]}"
+          fi
+
+  deploy:
+    needs: [resolve-version, build]
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        vps:
+          - name: vps1
+            host_secret: VPS_HOST
+            user_secret: VPS_USER
+            port_secret: VPS_PORT
+            ssh_key_secret: VPS_SSH_KEY
+            host_key_secret: VPS_HOST_KEY
+          - name: vps2
+            host_secret: VPS2_HOST
+            user_secret: VPS2_USER
+            port_secret: VPS2_PORT
+            ssh_key_secret: VPS2_SSH_KEY
+            host_key_secret: VPS2_HOST_KEY
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      CHANNEL: ${{ needs.resolve-version.outputs.channel }}
+      SOURCE_REF: ${{ needs.resolve-version.outputs.source_ref }}
+      COMMIT: ${{ needs.resolve-version.outputs.commit }}
+      BUILD_ID: ${{ needs.resolve-version.outputs.build_id }}
+      LLVM_MAJOR: ${{ needs.resolve-version.outputs.llvm_major }}
+      MESA_VERSION: ${{ needs.build.outputs.mesa_version }}
+      VPS_HOST: ${{ secrets[matrix.vps.host_secret] }}
+      VPS_USER: ${{ secrets[matrix.vps.user_secret] || 'ubuntu' }}
+      VPS_PORT: ${{ secrets[matrix.vps.port_secret] || '22' }}
+      VPS_SSH_KEY: ${{ secrets[matrix.vps.ssh_key_secret] }}
+      VPS_HOST_KEY: ${{ secrets[matrix.vps.host_key_secret] }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Tailscaleに接続
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+          ping: ${{ secrets.VPS_HOST }}
+
+      - name: Release成果物を取得
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download "$BUILD_ID" --repo "${{ github.repository }}" \
+            --pattern "${BUILD_ID}-aarch64.tar.gz" \
+            --pattern "SHA256SUMS" \
+            --dir dist
+          ls -lh dist
+
+      - name: VPS用のSSH設定
+        run: |
+          set -euo pipefail
+          [[ "$VPS_HOST" =~ ^[A-Za-z0-9._-]+$ ]]
+          [[ "$VPS_USER" =~ ^[a-z_][a-z0-9_-]*$ ]]
+          [[ "$VPS_PORT" =~ ^[0-9]+$ ]]
+          (( VPS_PORT >= 1 && VPS_PORT <= 65535 ))
+          [[ "$VPS_HOST_KEY" == ssh-ed25519\ * ]]
+          install -m 700 -d "$HOME/.ssh"
+          printf '%s\n' "$VPS_SSH_KEY" > "$HOME/.ssh/blender-vps-deploy"
+          chmod 600 "$HOME/.ssh/blender-vps-deploy"
+          if [[ "$VPS_PORT" == 22 ]]; then
+            KNOWN_HOST="$VPS_HOST"
+          else
+            KNOWN_HOST="[$VPS_HOST]:$VPS_PORT"
+          fi
+          printf '%s %s\n' "$KNOWN_HOST" "$VPS_HOST_KEY" > "$HOME/.ssh/known_hosts"
+          cat > "$HOME/.ssh/config" <<EOF
+          Host mesa-vps
+            HostName $VPS_HOST
+            User $VPS_USER
+            Port $VPS_PORT
+            IdentityFile $HOME/.ssh/blender-vps-deploy
+            IdentitiesOnly yes
+            BatchMode yes
+            StrictHostKeyChecking yes
+            UserKnownHostsFile $HOME/.ssh/known_hosts
+            ConnectTimeout 20
+          EOF
+          chmod 600 "$HOME/.ssh/config" "$HOME/.ssh/known_hosts"
+
+      - name: VPS接続とsudo権限を確認
+        run: ssh mesa-vps 'sudo -n true && echo DEPLOY_SSH_OK'
+
+      - name: 成果物とインストールスクリプトを転送
+        run: |
+          set -euo pipefail
+          scp \
+            "dist/${BUILD_ID}-aarch64.tar.gz" \
+            "dist/SHA256SUMS" \
+            scripts/install-mesa.sh \
+            scripts/with-latest-mesa \
+            mesa-vps:/tmp/
+
+      - name: VPSへインストール
+        run: |
+          set -euo pipefail
+          ssh mesa-vps \
+            "sudo -n bash /tmp/install-mesa.sh '$CHANNEL' '$SOURCE_REF' '$COMMIT' '$BUILD_ID' '$MESA_VERSION' '$LLVM_MAJOR' /tmp/with-latest-mesa"
+
+  record-version:
+    needs: [resolve-version, build, deploy]
+    if: needs.deploy.result == 'success'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    env:
+      CHANNEL: ${{ needs.resolve-version.outputs.channel }}
+      SOURCE_REF: ${{ needs.resolve-version.outputs.source_ref }}
+      COMMIT: ${{ needs.resolve-version.outputs.commit }}
+      BUILD_ID: ${{ needs.resolve-version.outputs.build_id }}
+      LLVM_MAJOR: ${{ needs.resolve-version.outputs.llvm_major }}
+      MESA_VERSION: ${{ needs.build.outputs.mesa_version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      - name: デプロイ成功版を記録
+        run: |
+          set -euo pipefail
+          STATE_FILE=.mesa-deployed-versions
+          CURRENT_CHANNEL=""
+          CURRENT_SOURCE_REF=""
+          CURRENT_COMMIT=""
+          CURRENT_BUILD_ID=""
+          CURRENT_MESA_VERSION=""
+          CURRENT_LLVM_MAJOR=""
+          if [[ -f "$STATE_FILE" ]]; then
+            CURRENT_CHANNEL=$(sed -n 's/^channel=//p' "$STATE_FILE" | head -n 1)
+            CURRENT_SOURCE_REF=$(sed -n 's/^source_ref=//p' "$STATE_FILE" | head -n 1)
+            CURRENT_COMMIT=$(sed -n 's/^commit=//p' "$STATE_FILE" | head -n 1)
+            CURRENT_BUILD_ID=$(sed -n 's/^build_id=//p' "$STATE_FILE" | head -n 1)
+            CURRENT_MESA_VERSION=$(sed -n 's/^mesa_version=//p' "$STATE_FILE" | head -n 1)
+            CURRENT_LLVM_MAJOR=$(sed -n 's/^llvm_major=//p' "$STATE_FILE" | head -n 1)
+          fi
+          if [[ "$CURRENT_CHANNEL" == "$CHANNEL" && \
+                "$CURRENT_SOURCE_REF" == "$SOURCE_REF" && \
+                "$CURRENT_COMMIT" == "$COMMIT" && \
+                "$CURRENT_BUILD_ID" == "$BUILD_ID" && \
+                "$CURRENT_MESA_VERSION" == "$MESA_VERSION" && \
+                "$CURRENT_LLVM_MAJOR" == "$LLVM_MAJOR" ]]; then
+            echo "Deployed versions are already recorded: $BUILD_ID (LLVM $LLVM_MAJOR)"
+            exit 0
+          fi
+          {
+            echo "channel=$CHANNEL"
+            echo "source_ref=$SOURCE_REF"
+            echo "commit=$COMMIT"
+            echo "build_id=$BUILD_ID"
+            echo "mesa_version=$MESA_VERSION"
+            echo "llvm_major=$LLVM_MAJOR"
+          } > "$STATE_FILE"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$STATE_FILE"
+          git commit -m "Update deployed Mesa to ${BUILD_ID} (LLVM ${LLVM_MAJOR})"
+          git push

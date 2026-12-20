@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# このラッパー経由で起動したプロセスにだけ、/opt/mesa-llvmpipe/current の
+# Mesa (llvmpipe / Lavapipe) を適用する。システムの Mesa や /etc は変更しない。
+set -euo pipefail
+
+MESA_ROOT="${MESA_LLVMPIPE_ROOT:-/opt/mesa-llvmpipe/current}"
+if [[ ! -d "$MESA_ROOT" ]]; then
+  echo "Mesa llvmpipe is not installed at $MESA_ROOT" >&2
+  exit 1
+fi
+if (( $# == 0 )); then
+  echo "Usage: with-latest-mesa <command> [args...]" >&2
+  exit 2
+fi
+
+LIB_DIR="$MESA_ROOT/lib"
+DRI_DIR="$LIB_DIR/dri"
+if [[ ! -d "$LIB_DIR" || ! -d "$DRI_DIR" ]]; then
+  echo "Mesa llvmpipe installation is incomplete at $MESA_ROOT" >&2
+  exit 1
+fi
+
+EGL_VENDOR_DIR="$MESA_ROOT/share/glvnd/egl_vendor.d"
+EGL_VENDOR_JSON="$(find "$EGL_VENDOR_DIR" -maxdepth 1 -type f -name '50_mesa.json' -print -quit 2>/dev/null || true)"
+if [[ -z "$EGL_VENDOR_JSON" ]]; then
+  EGL_VENDOR_JSON="$(find "$EGL_VENDOR_DIR" -maxdepth 1 -type f -name '*mesa*.json' -print -quit 2>/dev/null || true)"
+fi
+if [[ -z "$EGL_VENDOR_JSON" ]]; then
+  echo "EGL vendor JSON was not found under $EGL_VENDOR_DIR" >&2
+  exit 1
+fi
+
+VULKAN_ICD_DIR="$MESA_ROOT/share/vulkan/icd.d"
+VULKAN_ICD_JSON="$(find "$VULKAN_ICD_DIR" -maxdepth 1 -type f -name 'lvp_icd*.json' -print -quit 2>/dev/null || true)"
+if [[ -z "$VULKAN_ICD_JSON" ]]; then
+  echo "Lavapipe Vulkan ICD JSON was not found under $VULKAN_ICD_DIR" >&2
+  exit 1
+fi
+
+export LD_LIBRARY_PATH="$LIB_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export LIBGL_DRIVERS_PATH="$DRI_DIR${LIBGL_DRIVERS_PATH:+:$LIBGL_DRIVERS_PATH}"
+export __EGL_VENDOR_LIBRARY_FILENAMES="$EGL_VENDOR_JSON"
+export VK_DRIVER_FILES="$VULKAN_ICD_JSON"
+export __GLX_VENDOR_LIBRARY_NAME="mesa"
+unset VK_ICD_FILENAMES
+
+exec "$@"
