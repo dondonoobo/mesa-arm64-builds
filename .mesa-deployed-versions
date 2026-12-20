@@ -1,0 +1,6 @@
+channel=stable
+source_ref=mesa-26.3.2
+commit=959338a325b2ef29977b68cd67fd34df39a97093
+build_id=mesa-26.3.2
+mesa_version=26.3.2
+llvm_major=22
