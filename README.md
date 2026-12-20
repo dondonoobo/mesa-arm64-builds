@@ -132,13 +132,14 @@ cat /opt/mesa-llvmpipe/current/share/mesa-llvmpipe/BUILD_INFO
 
 ### ラッパーの仕組み
 
-`scripts/with-latest-mesa` は子プロセスにだけ次の環境変数を設定して `exec "$@"` します。既存の `LD_LIBRARY_PATH` / `LIBGL_DRIVERS_PATH` は保持したまま先頭に追加します。
+`scripts/with-latest-mesa` は子プロセスにだけ次の環境変数を設定して `exec "$@"` します。既存の `LD_LIBRARY_PATH` は保持したまま先頭に追加します。
 
 - `LD_LIBRARY_PATH=/opt/mesa-llvmpipe/current/lib:...`
-- `LIBGL_DRIVERS_PATH=/opt/mesa-llvmpipe/current/lib/dri:...`
 - `__EGL_VENDOR_LIBRARY_FILENAMES=/opt/mesa-llvmpipe/current/share/glvnd/egl_vendor.d/50_mesa.json`
 - `VK_DRIVER_FILES=/opt/mesa-llvmpipe/current/share/vulkan/icd.d/lvp_icd.aarch64.json`（`VK_ICD_FILENAMES` は解除）
 - `__GLX_VENDOR_LIBRARY_NAME=mesa`
+
+`LIBGL_DRIVERS_PATH` は Mesa 24.3 以降廃止されたため設定しません。DRI ドライバはビルド時に埋め込まれた固定 prefix `/opt/mesa-llvmpipe/current/lib/dri` から読み込まれます。
 
 システムの設定ファイルや他のプロセスには影響しません。テスト時は `MESA_LLVMPIPE_ROOT` で別リリースを指定することもできます。
 
@@ -241,7 +242,6 @@ sudo tee /etc/profile.d/mesa-llvmpipe.sh >/dev/null <<'EOF'
 MESA_LLVMPIPE_DIR=/opt/mesa-llvmpipe/current
 if [ -d "$MESA_LLVMPIPE_DIR/lib" ]; then
   export LD_LIBRARY_PATH="$MESA_LLVMPIPE_DIR/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-  export LIBGL_DRIVERS_PATH="$MESA_LLVMPIPE_DIR/lib/dri${LIBGL_DRIVERS_PATH:+:$LIBGL_DRIVERS_PATH}"
   export __EGL_VENDOR_LIBRARY_FILENAMES="$MESA_LLVMPIPE_DIR/share/glvnd/egl_vendor.d/50_mesa.json"
   for icd in "$MESA_LLVMPIPE_DIR"/share/vulkan/icd.d/lvp_icd*.json; do
     if [ -f "$icd" ]; then

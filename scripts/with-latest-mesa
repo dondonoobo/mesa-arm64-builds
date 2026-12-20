@@ -38,7 +38,8 @@ if [[ -z "$VULKAN_ICD_JSON" ]]; then
 fi
 
 export LD_LIBRARY_PATH="$LIB_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-export LIBGL_DRIVERS_PATH="$DRI_DIR${LIBGL_DRIVERS_PATH:+:$LIBGL_DRIVERS_PATH}"
+# LIBGL_DRIVERS_PATH は Mesa 24.3 以降廃止されたため設定しない。
+# DRI ドライバはビルド時の固定 prefix (/opt/mesa-llvmpipe/current/lib/dri) から読み込まれる。
 export __EGL_VENDOR_LIBRARY_FILENAMES="$EGL_VENDOR_JSON"
 export VK_DRIVER_FILES="$VULKAN_ICD_JSON"
 export __GLX_VENDOR_LIBRARY_NAME="mesa"

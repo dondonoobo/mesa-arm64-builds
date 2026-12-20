@@ -296,7 +296,6 @@ echo "MESA_SVE_CHECK=PASS"
 # libEGL_mesa / libgallium / libvulkan_lvp が実際にロードされたことも確認する。
 EGL_LOG="$WORK_ROOT/eglinfo-build.log"
 LD_DEBUG=libs LD_LIBRARY_PATH="$PKG_PREFIX/lib" \
-  LIBGL_DRIVERS_PATH="$PKG_PREFIX/lib/dri" \
   __EGL_VENDOR_LIBRARY_FILENAMES="$EGL_JSON" \
   eglinfo -B -p surfaceless > "$EGL_LOG" 2>&1
 grep -F 'llvmpipe' "$EGL_LOG"
