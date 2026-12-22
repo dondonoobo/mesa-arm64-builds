@@ -61,6 +61,16 @@ BUILD_PKGS=(
   libxcb-sync-dev libxcb-xfixes0-dev libxshmfence-dev libxxf86vm-dev libxfixes-dev
   libxrandr-dev libxcb-keysyms1-dev mesa-utils vulkan-tools
 )
+# Ubuntu 26.04 の公式リポジトリに無い LLVM 23 以降は apt.llvm.org から取得する
+if (( LLVM_MAJOR >= 23 )); then
+  LLVM_KEY=/etc/apt/keyrings/apt.llvm.org.asc
+  sudo -n install -d -m 755 /etc/apt/keyrings
+  curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo -n tee "$LLVM_KEY" >/dev/null
+  gpg --show-keys --with-colons "$LLVM_KEY" \
+    | grep '^fpr:::::::::6084F3CF814B57C1CF12EFD515CF4D18AF4F7421:' >/dev/null
+  echo "deb [signed-by=$LLVM_KEY] https://apt.llvm.org/resolute/ llvm-toolchain-resolute-${LLVM_MAJOR} main" \
+    | sudo -n tee "/etc/apt/sources.list.d/apt-llvm-${LLVM_MAJOR}.list" >/dev/null
+fi
 sudo -n env DEBIAN_FRONTEND=noninteractive apt-get update
 sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${BUILD_PKGS[@]}"
 sudo -n env DEBIAN_FRONTEND=noninteractive apt-get clean

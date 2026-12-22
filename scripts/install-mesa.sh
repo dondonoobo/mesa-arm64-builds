@@ -88,6 +88,25 @@ fi
   printf '%s  %s\n' "$EXPECTED_SHA" "$ARCHIVE_NAME" | sha256sum -c -
 )
 
+# Ubuntu 26.04 の公式リポジトリに無い LLVM 23 以降は apt.llvm.org から取得する
+if (( LLVM_MAJOR >= 23 )); then
+  if ! command -v curl >/dev/null 2>&1 || ! command -v gpg >/dev/null 2>&1; then
+    apt-get update
+    apt-get install -y --no-install-recommends ca-certificates curl gpg
+  fi
+  curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o "$WORK/llvm.asc"
+  install -d -m 700 "$WORK/gnupg"
+  gpg --homedir "$WORK/gnupg" --show-keys --with-colons "$WORK/llvm.asc" \
+    | grep '^fpr:::::::::6084F3CF814B57C1CF12EFD515CF4D18AF4F7421:' >/dev/null
+  install -d -m 755 /etc/apt/keyrings
+  install -m 644 "$WORK/llvm.asc" /etc/apt/keyrings/apt.llvm.org.asc
+  echo "deb [signed-by=/etc/apt/keyrings/apt.llvm.org.asc] https://apt.llvm.org/resolute/ llvm-toolchain-resolute-${LLVM_MAJOR} main" \
+    > "/etc/apt/sources.list.d/apt-llvm-${LLVM_MAJOR}.list"
+  # デプロイのたびに、この系列の最新版へ更新する
+  apt-get update
+  apt-get install -y --no-install-recommends "libllvm${LLVM_MAJOR}"
+fi
+
 # 実行時に必要なパッケージだけを追加する。既存の Mesa / kisak PPA は変更しない。
 NEED_PKGS=()
 if ! dpkg-query -W -f='${Status}\n' "libllvm${LLVM_MAJOR}" 2>/dev/null | grep -qx 'install ok installed'; then
