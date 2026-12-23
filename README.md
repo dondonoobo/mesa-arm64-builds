@@ -239,19 +239,32 @@ sudo rm -rf /opt/mesa-llvmpipe
 
 ```bash
 sudo tee /etc/profile.d/mesa-llvmpipe.sh >/dev/null <<'EOF'
-MESA_LLVMPIPE_DIR=/opt/mesa-llvmpipe/current
-if [ -d "$MESA_LLVMPIPE_DIR/lib" ]; then
-  export LD_LIBRARY_PATH="$MESA_LLVMPIPE_DIR/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-  export __EGL_VENDOR_LIBRARY_FILENAMES="$MESA_LLVMPIPE_DIR/share/glvnd/egl_vendor.d/50_mesa.json"
-  for icd in "$MESA_LLVMPIPE_DIR"/share/vulkan/icd.d/lvp_icd*.json; do
-    if [ -f "$icd" ]; then
-      export VK_DRIVER_FILES="$icd"
+_mesa_llvmpipe_root="${MESA_LLVMPIPE_ROOT:-/opt/mesa-llvmpipe/current}"
+if [ -d "$_mesa_llvmpipe_root/lib" ] && [ -f "$_mesa_llvmpipe_root/share/glvnd/egl_vendor.d/50_mesa.json" ]; then
+  case ":${LD_LIBRARY_PATH:-}:" in
+    *":$_mesa_llvmpipe_root/lib:"*) ;;
+    *)
+      LD_LIBRARY_PATH="$_mesa_llvmpipe_root/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+      export LD_LIBRARY_PATH
+      ;;
+  esac
+
+  __EGL_VENDOR_LIBRARY_FILENAMES="$_mesa_llvmpipe_root/share/glvnd/egl_vendor.d/50_mesa.json"
+  export __EGL_VENDOR_LIBRARY_FILENAMES
+
+  for _mesa_llvmpipe_icd in "$_mesa_llvmpipe_root"/share/vulkan/icd.d/lvp_icd*.json; do
+    if [ -f "$_mesa_llvmpipe_icd" ]; then
+      VK_DRIVER_FILES="$_mesa_llvmpipe_icd"
+      export VK_DRIVER_FILES
       break
     fi
   done
-  export __GLX_VENDOR_LIBRARY_NAME=mesa
+
+  __GLX_VENDOR_LIBRARY_NAME=mesa
+  export __GLX_VENDOR_LIBRARY_NAME
   unset VK_ICD_FILENAMES
 fi
+unset _mesa_llvmpipe_root _mesa_llvmpipe_icd
 EOF
 # 現在のシェルにも反映して確認する場合
 . /etc/profile.d/mesa-llvmpipe.sh
@@ -267,9 +280,30 @@ env | grep -E 'LD_LIBRARY_PATH|__EGL_VENDOR|VK_DRIVER_FILES' || true
 eglinfo -B -p surfaceless | grep -E 'llvmpipe|Mesa|LLVM'
 ```
 
+### xrdp / Xfce セッションで既定として使う場合（ssh-agent 対策）
+
+Debian / Ubuntu の `/etc/X11/Xsession` は既定で `use-ssh-agent` を有効にしています。`/usr/bin/ssh-agent` は setgid `_ssh` で実行されるため、glibc がセッション起動時に `LD_LIBRARY_PATH` を除去します。`/etc/profile`（`/etc/profile.d`）は ssh-agent より前に読まれるので、他の変数は Xfce に届いても `LD_LIBRARY_PATH` だけが欠落します。`~/.xsessionrc` も ssh-agent より前に読まれるため、この用途では不十分です。
+
+対象ユーザーの `~/.xsession` の先頭（`exec startxfce4` より前）で、プロファイルを再適用します:
+
+```bash
+if [ -r /etc/profile.d/mesa-llvmpipe.sh ]; then
+  . /etc/profile.d/mesa-llvmpipe.sh
+fi
+```
+
+- 反映には Xfce からログアウトして RDP 再接続（または再起動）が必要です。RDP クライアントのウィンドウを閉じるだけでは既存セッションへ再接続する場合があります。
+- 確認例:
+  ```bash
+  glxinfo -B | grep -E 'OpenGL renderer|OpenGL version'
+  tr '\0' '\n' < "/proc/$(pgrep -u "$USER" -x xfce4-session | head -n 1)/environ" | grep '^LD_LIBRARY_PATH='
+  ```
+- 元に戻す場合は `~/.xsession` から上記の追記を削除し、`/etc/profile.d/mesa-llvmpipe.sh` を削除してログアウト / 再ログインします。
+- この対策は手動設定であり、GitHub Actions のデプロイ処理は `/etc/profile.d` や `~/.xsession` を変更しません。
+
 補足:
 
-- `/etc/profile.d` はログインシェル向けです。xrdp / Xfce セッションが `/etc/profile` を経由しない環境では反映されないことがあります。その場合は各アプリを `with-latest-mesa` 経由で起動するか、`~/.xsessionrc` など利用者側の起動設定を確認してください。
+- `/etc/profile.d` はログインシェル向けです。xrdp / Xfce などが `/etc/profile` を経由しない場合は反映されないことがあります。その場合は各アプリを `with-latest-mesa` 経由で起動するか、利用者側のセッション起動設定を確認してください。
 - `/etc/ld.so.conf.d` に `/opt/mesa-llvmpipe/current/lib` を追加する方法は、システム Mesa と `libgallium` / `libEGL_mesa` などの SONAME が重複し、xrdp / Xfce や他アプリへ影響する恐れがあるため推奨しません。
 
 ## ファイル
